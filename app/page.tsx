@@ -10,9 +10,7 @@ const CAPABILITIES = [
 ];
 
 const TEAM: { name: string; initials: string; role: string; photo?: string }[] = [
-  { name: "Divi Jaiwanth", initials: "DJ", role: "Co-founder" },
   { name: "Smart Bob", initials: "SB", role: "Co-founder", photo: "/team/smart-bob.jpg" },
-  { name: "U San Oo", initials: "SO", role: "Co-founder" },
 ];
 
 const FOOTER_LINKS = [
@@ -121,7 +119,7 @@ export default function Home() {
           <div className="narrow">
             <h2 className="heading">The people behind HeySurf</h2>
             <p className="prose">
-              Novisurf is a small team of three co-founders. We design, build, and ship HeySurf ourselves — obsessed
+              Novisurf is a small, independent team. We design, build, and ship HeySurf ourselves — obsessed
               with making a personal intelligence that quietly takes a little off your mind.
             </p>
           </div>
