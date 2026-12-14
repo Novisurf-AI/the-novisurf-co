@@ -867,6 +867,10 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
           </div>
           <div class="x-top-right">
             <span class="chip" id="status" role="status" aria-live="polite">Idle</span>
+            <select class="x-select" id="engine" aria-label="Engine">
+              <option value="dg" selected>Deepgram (accurate)</option>
+              <option value="chrome">Chrome (free, basic)</option>
+            </select>
             <select class="x-select" id="lang" aria-label="Language">
               <option value="en-US" selected>English (en-US)</option>
               <option value="en-GB">English (en-GB)</option>
@@ -895,6 +899,11 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
         </div>
 
         <p class="x-hint">Works best in Chrome with internet. For the event, feed the sound desk audio into the laptop.</p>
+        <div id="dgBox" style="display:grid;gap:8px">
+          <input class="x-select" id="dgKey" type="password" autocomplete="off" placeholder="Deepgram API key (stays on this device)" aria-label="Deepgram API key" />
+          <textarea class="x-select" id="dgTerms" rows="3" style="padding:10px 12px;min-height:72px;font:var(--type-caption)" aria-label="Key terms">Alan Turing, Turing, AI, STI, Novisurf, HeySurf, Surf Forward, APICTA, ChatGPT, GPT, OpenAI, OpenRouter, ELIZA, Weizenbaum, Dartmouth, McCarthy, Perceptron, Rosenblatt, Deep Blue, Kasparov, AlphaGo, Lee Sedol, DeepMind, AlexNet, ImageNet, Hinton, Krizhevsky, Sutskever, Transformer, Claude, Gemini, Google, Nvidia, GPUs, GitHub, Octoverse, Menlo Ventures, Stanford HAI, TikTok, IBM, MIT, Kaung Zan Hein, Steel, Yangon, Myanmar, Jakarta</textarea>
+          <p class="x-hint">Key terms (comma separated, max 100) help Deepgram spell names right.</p>
+        </div>
       </main>
     </div>
 
@@ -1314,6 +1323,102 @@ tr.is-highlight > :last-child { box-shadow: 12px 0 var(--fill-tertiary); }
           setMsg(UNSUPPORTED, true);
           langSel.disabled = true;
         }
+
+        // ---- Deepgram engine ----
+        var engineSel = $("engine"), dgBox = $("dgBox"), dgKey = $("dgKey"), dgTerms = $("dgTerms");
+        var ws = null, mr = null, dgStream = null, dgOn = false, ka = null, cur = "", dgOpened = false;
+        try { dgKey.value = sessionStorage.getItem("dgk") || ""; } catch (e) {}
+        function isDG() { return engineSel.value === "dg"; }
+        updateButtons = function () {
+          startBtn.disabled = (!SR && !isDG()) || wantRunning;
+          stopBtn.disabled = !wantRunning;
+        };
+        function syncEngine() {
+          dgBox.style.display = isDG() ? "grid" : "none";
+          langSel.disabled = isDG() || !SR;
+          engineSel.disabled = wantRunning;
+          if (!wantRunning) { setStatus("Idle", false); setMsg(isDG() ? "Deepgram ready, paste key and press Start" : (SR ? "Ready" : UNSUPPORTED), !isDG() && !SR); }
+          updateButtons();
+        }
+        engineSel.addEventListener("change", syncEngine);
+        function showLive() { interim = (cur + " " + (showLive.i || "")).trim(); render(); }
+        function dgCleanup() {
+          if (ka) { clearInterval(ka); ka = null; }
+          if (mr) { try { if (mr.state !== "inactive") mr.stop(); } catch (e) {} mr = null; }
+        }
+        function dgConnect(key) {
+          var terms = dgTerms.value.split(/[\n,]/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 100);
+          var q = "model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=300&utterance_end_ms=1200" +
+            terms.map(function (t) { return "&keyterm=" + encodeURIComponent(t); }).join("");
+          dgOpened = false;
+          setStatus("Restarting", false); setMsg("Connecting to Deepgram…");
+          ws = new WebSocket("wss://api.deepgram.com/v1/listen?" + q, ["token", key]);
+          var mine = ws;
+          ws.onopen = function () {
+            if (ws !== mine) return;
+            dgOpened = true;
+            setStatus("Listening", true); setMsg("Listening · Deepgram Nova-3");
+            var mime = window.MediaRecorder && MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+            mr = new MediaRecorder(dgStream, mime ? { mimeType: mime } : undefined);
+            mr.ondataavailable = function (e) { if (e.data && e.data.size && ws === mine && mine.readyState === 1) mine.send(e.data); };
+            mr.start(250);
+            ka = setInterval(function () { if (mine.readyState === 1) mine.send(JSON.stringify({ type: "KeepAlive" })); }, 8000);
+          };
+          ws.onmessage = function (ev) {
+            if (ws !== mine) return;
+            var d; try { d = JSON.parse(ev.data); } catch (e) { return; }
+            if (d.type === "UtteranceEnd") { if (cur) { finals.push(cur); cur = ""; } showLive.i = ""; showLive(); return; }
+            if (d.type !== "Results") return;
+            var alt = d.channel && d.channel.alternatives && d.channel.alternatives[0];
+            var t = ((alt && alt.transcript) || "").trim();
+            if (d.is_final) {
+              if (t) cur = (cur ? cur + " " : "") + t;
+              showLive.i = "";
+              if ((d.speech_final || cur.length > 220) && cur) { finals.push(cur); cur = ""; }
+            } else showLive.i = t;
+            showLive();
+          };
+          ws.onclose = function (e) {
+            if (ws !== mine) return;
+            dgCleanup();
+            if (!dgOn) return;
+            if (!dgOpened) {
+              dgStop();
+              setStatus("Idle", false);
+              setMsg("Couldn't connect to Deepgram. Check the key and internet.", true);
+              return;
+            }
+            setStatus("Restarting", false); setMsg("Reconnecting…");
+            setTimeout(function () { if (dgOn) dgConnect(key); }, 500);
+          };
+        }
+        function dgStart() {
+          var key = dgKey.value.trim();
+          if (!key) { setMsg("Paste your Deepgram API key first", true); dgKey.focus(); return; }
+          try { sessionStorage.setItem("dgk", key); } catch (e) {}
+          setMsg("Asking for microphone…");
+          navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } }).then(function (stream) {
+            dgStream = stream; dgOn = true; wantRunning = true; cur = ""; showLive.i = "";
+            engineSel.disabled = true; updateButtons(); startTimer();
+            dgConnect(key);
+          }).catch(function (err) {
+            setStatus("Mic blocked", false);
+            setMsg("Mic permission blocked, allow it in browser settings", true);
+          });
+        }
+        function dgStop() {
+          dgOn = false; wantRunning = false;
+          if (ws) { try { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "CloseStream" })); ws.close(); } catch (e) {} ws = null; }
+          dgCleanup();
+          if (dgStream) { dgStream.getTracks().forEach(function (t) { t.stop(); }); dgStream = null; }
+          if (cur) { finals.push(cur); cur = ""; }
+          showLive.i = ""; interim = ""; render();
+          stopTimer(); engineSel.disabled = false; updateButtons();
+          setStatus("Idle", false); setMsg("Stopped");
+        }
+        startBtn.addEventListener("click", function (e) { if (isDG()) { e.stopImmediatePropagation(); if (!wantRunning) dgStart(); } }, true);
+        stopBtn.addEventListener("click", function (e) { if (isDG() || dgOn) { e.stopImmediatePropagation(); dgStop(); } }, true);
+        syncEngine();
         updateButtons();
         render();
         } catch (err) {
