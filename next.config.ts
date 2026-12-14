@@ -14,6 +14,7 @@ const nextConfig: NextConfig = {
       { source: "/live.html", headers: noStore },
       { source: "/live/view", headers: noStore },
       { source: "/live-view.html", headers: noStore },
+      { source: "/live-config.json", headers: noStore },
     ];
   },
 };

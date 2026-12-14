@@ -465,10 +465,57 @@
         color: rgba(255, 255, 255, 0.72);
         word-break: break-all;
       }
+
+      /* Host Password Gate */
+      .gate {
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 16px;
+      }
+      .gate[hidden], .page[hidden] { display: none; }
+      .gate-card {
+        width: min(380px, 100%);
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 26px 24px;
+        border-radius: var(--r-l);
+        background: var(--fill-tertiary);
+      }
+      .gate-card h1 { font: 600 22px/1.2 var(--sans); }
+      .gate-sub { font: 400 13px/1.4 var(--sans); color: var(--text-secondary); }
+      .gate-form { display: flex; flex-direction: column; gap: 10px; }
+      .gate-err { font: 500 13px/1.3 var(--sans); color: var(--fill-red); min-height: 18px; }
+      .gate-foot {
+        padding-top: 10px;
+        border-top: 1px solid var(--stroke-secondary);
+        font: 500 13px/1.3 var(--sans);
+        color: var(--text-secondary);
+        text-align: center;
+      }
+      .gate-foot a { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
     </style>
   </head>
   <body>
-    <div class="page">
+    <div class="gate" id="hostGate">
+      <div class="gate-card">
+        <div>
+          <p class="gate-sub">Surf Forward 26 · Presenter</p>
+          <h1>Unlock Host Mode</h1>
+        </div>
+        <p class="gate-sub">Enter the host password to load Vercel keys, show the room code &amp; QR code, and broadcast captions.</p>
+        <form class="gate-form" id="hostGateForm">
+          <input class="input" id="hostPassInput" type="password" autocomplete="off" placeholder="Host password" aria-label="Host password" required />
+          <button class="btn btn--main" id="hostUnlockBtn" type="submit" style="width:100%">Unlock Host Mode</button>
+          <p class="gate-err" id="hostGateErr" role="alert"></p>
+        </form>
+        <p class="gate-foot">Audience member? <a href="/live/view">Join with room code →</a></p>
+      </div>
+    </div>
+
+    <div class="page" id="hostApp" hidden>
       <header class="top">
         <div class="title">
           <p>Surf Forward 26 · Presenter</p>
@@ -482,6 +529,7 @@
             Mic
             <span class="mic-track"><span class="mic-fill" id="micFill"></span></span>
           </span>
+          <button class="btn btn--sm" id="lockHostBtn" type="button">Lock</button>
         </div>
       </header>
 
@@ -652,6 +700,7 @@
         // ---- Session-only storage helpers ----
         function ssGet(k) { try { return sessionStorage.getItem(k) || ""; } catch (e) { return ""; } }
         function ssSet(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} }
+        function ssDel(k) { try { sessionStorage.removeItem(k); } catch (e) {} }
 
         dgKeyEl.value = ssGet("dgk");
         ablyKeyEl.value = ssGet("ablyk");
@@ -660,6 +709,123 @@
         dgKeyEl.addEventListener("input", function () { ssSet("dgk", dgKeyEl.value.trim()); });
         ablyKeyEl.addEventListener("input", function () { ssSet("ablyk", ablyKeyEl.value.trim()); });
         gtKeyEl.addEventListener("input", function () { ssSet("gtk", gtKeyEl.value.trim()); });
+
+        // ---- Host Password Gate (decrypts build-time Vercel env keys via Web Crypto) ----
+        var hostGate = $("hostGate");
+        var hostApp = $("hostApp");
+        var hostGateForm = $("hostGateForm");
+        var hostPassInput = $("hostPassInput");
+        var hostUnlockBtn = $("hostUnlockBtn");
+        var hostGateErr = $("hostGateErr");
+        var lockHostBtn = $("lockHostBtn");
+
+        function b64ToBytes(b64) {
+          var bin = atob(b64);
+          var out = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+          return out;
+        }
+
+        function decryptHostConfig(enc, password) {
+          if (!enc || !window.crypto || !window.crypto.subtle) {
+            return Promise.reject(new Error("Web Crypto unavailable (open over HTTPS or localhost)."));
+          }
+          var encBytes = new TextEncoder().encode(password);
+          return window.crypto.subtle.importKey("raw", encBytes, "PBKDF2", false, ["deriveKey"])
+            .then(function (baseKey) {
+              return window.crypto.subtle.deriveKey(
+                { name: "PBKDF2", salt: b64ToBytes(enc.salt), iterations: enc.iter || 250000, hash: "SHA-256" },
+                baseKey,
+                { name: "AES-GCM", length: 256 },
+                false,
+                ["decrypt"]
+              );
+            })
+            .then(function (aesKey) {
+              return window.crypto.subtle.decrypt(
+                { name: "AES-GCM", iv: b64ToBytes(enc.iv) },
+                aesKey,
+                b64ToBytes(enc.ct)
+              );
+            })
+            .then(function (buf) {
+              var parsed = JSON.parse(new TextDecoder().decode(buf));
+              if (!parsed || parsed.v !== "ok") throw new Error("Invalid payload");
+              return parsed;
+            });
+        }
+
+        function showHostMode() {
+          hostGate.hidden = true;
+          hostApp.hidden = false;
+          updateQr();
+        }
+
+        function lockHostMode() {
+          if (wantRunning) {
+            if (dgOn || isDG()) dgStop(); else stopChrome();
+          }
+          if (broadcastOn) {
+            setBroadcastUI(false);
+            closeAbly();
+            setAblyStatus("Off", "idle");
+          }
+          ssDel("hostUnlocked");
+          ssDel("dgk");
+          ssDel("ablyk");
+          ssDel("gtk");
+          dgKeyEl.value = "";
+          ablyKeyEl.value = "";
+          gtKeyEl.value = "";
+          hostPassInput.value = "";
+          hostGateErr.textContent = "";
+          hostApp.hidden = true;
+          hostGate.hidden = false;
+          hostPassInput.focus();
+        }
+
+        lockHostBtn.addEventListener("click", lockHostMode);
+
+        hostGateForm.addEventListener("submit", function (e) {
+          e.preventDefault();
+          var pw = hostPassInput.value.trim();
+          if (!pw) return;
+          hostGateErr.textContent = "";
+          hostUnlockBtn.disabled = true;
+          hostUnlockBtn.textContent = "Unlocking…";
+
+          fetch("/live-config.json", { cache: "no-store" })
+            .then(function (res) {
+              if (!res.ok) throw new Error("Config unavailable");
+              return res.json();
+            })
+            .then(function (cfg) {
+              return decryptHostConfig(cfg && cfg.enc, pw);
+            })
+            .then(function (keys) {
+              var loaded = 0;
+              if (keys.dg && !dgKeyEl.value.trim()) { dgKeyEl.value = keys.dg; ssSet("dgk", keys.dg); loaded++; }
+              if (keys.ably && !ablyKeyEl.value.trim()) { ablyKeyEl.value = keys.ably; ssSet("ablyk", keys.ably); loaded++; }
+              if (keys.gt && !gtKeyEl.value.trim()) { gtKeyEl.value = keys.gt; ssSet("gtk", keys.gt); loaded++; }
+              ssSet("hostUnlocked", "1");
+              showHostMode();
+              if (loaded > 0) setMsg("Host mode unlocked · " + loaded + " key(s) loaded from Vercel.");
+            })
+            .catch(function () {
+              hostGateErr.textContent = "Incorrect host password.";
+              hostPassInput.select();
+            })
+            .finally(function () {
+              hostUnlockBtn.disabled = false;
+              hostUnlockBtn.textContent = "Unlock Host Mode";
+            });
+        });
+
+        if (ssGet("hostUnlocked") === "1") {
+          showHostMode();
+        } else {
+          hostPassInput.focus();
+        }
 
         // ---- Room code & QR code ----
         function genRoomCode() {

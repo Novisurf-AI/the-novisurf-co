@@ -576,53 +576,65 @@
         roomTagEl.textContent = room;
         roomTagEl.hidden = false;
 
-        if (!ABLY_SUBSCRIBE_KEY || ABLY_SUBSCRIBE_KEY === "REPLACE_WITH_ABLY_SUBSCRIBE_ONLY_KEY") {
-          setStatus("error", "Not configured");
-          emptyEl.textContent = "Viewer Ably subscribe key is not configured yet.";
-          return;
-        }
-
-        if (!window.Ably || !window.Ably.Realtime) {
-          setStatus("error", "Offline");
-          emptyEl.textContent = "Could not load realtime library. Check your connection and reload.";
-          return;
-        }
-
-        var realtime = new window.Ably.Realtime({
-          key: ABLY_SUBSCRIBE_KEY,
-          disconnectedRetryTimeout: 2000,
-          suspendedRetryTimeout: 5000,
-        });
-
-        realtime.connection.on(function (stateChange) {
-          var s = stateChange.current;
-          if (s === "connected") setStatus("connected", "Live");
-          else if (s === "connecting") setStatus("connecting", "Connecting…");
-          else if (s === "disconnected" || s === "suspended") setStatus("connecting", "Reconnecting…");
-          else if (s === "failed" || s === "closed") setStatus("error", "Disconnected");
-        });
-
-        var channel = realtime.channels.get("captions:" + room, {
-          params: { rewind: "50" },
-        });
-
-        channel.subscribe(function (msg) {
-          handleMessage(msg && msg.data);
-        });
-
-        channel.on("failed", function () {
-          setStatus("error", "Channel error");
-        });
-
-        function ensureConnected() {
-          var s = realtime.connection.state;
-          if (s === "disconnected" || s === "suspended" || s === "failed") {
-            try { realtime.connection.connect(); } catch (e) {}
+        function resolveSubscribeKey() {
+          if (ABLY_SUBSCRIBE_KEY && ABLY_SUBSCRIBE_KEY !== "REPLACE_WITH_ABLY_SUBSCRIBE_ONLY_KEY") {
+            return Promise.resolve(ABLY_SUBSCRIBE_KEY);
           }
+          return fetch("/live-config.json", { cache: "no-store" })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (cfg) { return (cfg && cfg.ablySubscribeKey) ? String(cfg.ablySubscribeKey).trim() : ""; })
+            .catch(function () { return ""; });
         }
-        window.addEventListener("online", ensureConnected);
-        doc.addEventListener("visibilitychange", function () {
-          if (doc.visibilityState === "visible") ensureConnected();
+
+        resolveSubscribeKey().then(function (subKey) {
+          if (!subKey) {
+            setStatus("error", "Not configured");
+            emptyEl.textContent = "Viewer Ably subscribe key is not configured yet. Add ABLY_SUBSCRIBE_KEY in Vercel Environment Variables.";
+            return;
+          }
+
+          if (!window.Ably || !window.Ably.Realtime) {
+            setStatus("error", "Offline");
+            emptyEl.textContent = "Could not load realtime library. Check your connection and reload.";
+            return;
+          }
+
+          var realtime = new window.Ably.Realtime({
+            key: subKey,
+            disconnectedRetryTimeout: 2000,
+            suspendedRetryTimeout: 5000,
+          });
+
+          realtime.connection.on(function (stateChange) {
+            var s = stateChange.current;
+            if (s === "connected") setStatus("connected", "Live");
+            else if (s === "connecting") setStatus("connecting", "Connecting…");
+            else if (s === "disconnected" || s === "suspended") setStatus("connecting", "Reconnecting…");
+            else if (s === "failed" || s === "closed") setStatus("error", "Disconnected");
+          });
+
+          var channel = realtime.channels.get("captions:" + room, {
+            params: { rewind: "50" },
+          });
+
+          channel.subscribe(function (msg) {
+            handleMessage(msg && msg.data);
+          });
+
+          channel.on("failed", function () {
+            setStatus("error", "Channel error");
+          });
+
+          function ensureConnected() {
+            var s = realtime.connection.state;
+            if (s === "disconnected" || s === "suspended" || s === "failed") {
+              try { realtime.connection.connect(); } catch (e) {}
+            }
+          }
+          window.addEventListener("online", ensureConnected);
+          doc.addEventListener("visibilitychange", function () {
+            if (doc.visibilityState === "visible") ensureConnected();
+          });
         });
       })();
     </script>
