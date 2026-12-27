@@ -1,0 +1,10 @@
+/live
+  Cache-Control: no-store, max-age=0
+/live.html
+  Cache-Control: no-store, max-age=0
+/live/view
+  Cache-Control: no-store, max-age=0
+/live-view.html
+  Cache-Control: no-store, max-age=0
+/live-config.json
+  Cache-Control: no-store, max-age=0
